@@ -1,7 +1,6 @@
 import CoreMedia
 import CoreVideo
 import Foundation
-import os
 import VideoToolbox
 
 final class VideoEncoder: @unchecked Sendable {
