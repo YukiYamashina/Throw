@@ -16,6 +16,7 @@ final class StreamClient: @unchecked Sendable {
     private let maxPendingFrames = 4
 
     var onStateChange: (@Sendable (State) -> Void)?
+    var onFrameDropped: (@Sendable () -> Void)?
 
     func connect(endpoint: NWEndpoint) {
         disconnect()
@@ -70,7 +71,10 @@ final class StreamClient: @unchecked Sendable {
             count += 1
             return true
         }
-        guard shouldSend else { return }
+        guard shouldSend else {
+            onFrameDropped?()
+            return
+        }
         conn.send(content: data, completion: .contentProcessed { [weak self] _ in
             self?.pendingLock.withLock { count in
                 count = max(0, count - 1)

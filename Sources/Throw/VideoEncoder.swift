@@ -1,9 +1,11 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import VideoToolbox
 
 final class VideoEncoder: @unchecked Sendable {
+    private let lock = NSLock()
     private var session: VTCompressionSession?
     private var configuredWidth: Int32 = 0
     private var configuredHeight: Int32 = 0
@@ -15,12 +17,16 @@ final class VideoEncoder: @unchecked Sendable {
     var onFormatChanged: (@Sendable (_ width: Int, _ height: Int) -> Void)?
 
     func configure(fps: Int, bitrate: Int) {
-        self.fps = fps
-        self.bitrate = bitrate
+        lock.withLock {
+            self.fps = fps
+            self.bitrate = bitrate
+        }
     }
 
     func requestKeyframe() {
-        forceNextKeyframe = true
+        lock.withLock {
+            forceNextKeyframe = true
+        }
     }
 
     func encode(pixelBuffer: CVPixelBuffer, pts: CMTime) {
@@ -28,23 +34,41 @@ final class VideoEncoder: @unchecked Sendable {
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard width > 0, height > 0 else { return }
 
-        if session == nil || width != configuredWidth || height != configuredHeight {
-            recreateSession(width: width, height: height)
-        }
-        guard let session else { return }
-
+        var formatChangedCallback: (@Sendable (Int, Int) -> Void)?
+        var encodedCallback: (@Sendable (Bool, Int64, Data) -> Void)?
+        var sessionToEncode: VTCompressionSession?
+        var fpsForDuration: Int = 60
         var frameProps: CFDictionary?
-        if forceNextKeyframe {
-            forceNextKeyframe = false
-            frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+
+        lock.withLock {
+            if session == nil || width != configuredWidth || height != configuredHeight {
+                recreateSessionLocked(width: width, height: height)
+                if session != nil {
+                    formatChangedCallback = onFormatChanged
+                }
+            }
+            guard let activeSession = session else { return }
+            sessionToEncode = activeSession
+            fpsForDuration = fps
+            encodedCallback = onEncodedFrame
+            if forceNextKeyframe {
+                forceNextKeyframe = false
+                frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+            }
         }
 
-        let callback = onEncodedFrame
+        if let formatChangedCallback {
+            formatChangedCallback(Int(width), Int(height))
+        }
+
+        guard let sessionToEncode else { return }
+
+        let callback = encodedCallback
         let status = VTCompressionSessionEncodeFrame(
-            session,
+            sessionToEncode,
             imageBuffer: pixelBuffer,
             presentationTimeStamp: pts,
-            duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+            duration: CMTime(value: 1, timescale: CMTimeScale(fpsForDuration)),
             frameProperties: frameProps,
             infoFlagsOut: nil
         ) { status, _, sampleBuffer in
@@ -59,16 +83,26 @@ final class VideoEncoder: @unchecked Sendable {
     }
 
     func invalidate() {
-        if let session {
-            VTCompressionSessionInvalidate(session)
+        let oldSession: VTCompressionSession? = lock.withLock {
+            let s = session
+            session = nil
+            configuredWidth = 0
+            configuredHeight = 0
+            return s
+        }
+        if let oldSession {
+            VTCompressionSessionInvalidate(oldSession)
+        }
+    }
+
+    private func recreateSessionLocked(width: Int32, height: Int32) {
+        if let oldSession = session {
+            VTCompressionSessionInvalidate(oldSession)
         }
         session = nil
         configuredWidth = 0
         configuredHeight = 0
-    }
 
-    private func recreateSession(width: Int32, height: Int32) {
-        invalidate()
         var newSession: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
@@ -99,7 +133,6 @@ final class VideoEncoder: @unchecked Sendable {
         self.configuredWidth = width
         self.configuredHeight = height
         self.forceNextKeyframe = true
-        onFormatChanged?(Int(width), Int(height))
     }
 
     private static func handleEncoded(

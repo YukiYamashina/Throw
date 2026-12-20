@@ -43,19 +43,27 @@ public final class VideoDecoder {
 
     public synchronized void feedFrame(byte[] data, int offset, int length, long ptsUs, boolean isKeyframe) {
         if (!running || codec == null) return;
-        if (!receivedKeyframe) {
-            if (!isKeyframe) return;
-            receivedKeyframe = true;
-        }
+        if (!receivedKeyframe && !isKeyframe) return;
         try {
             int inputIndex = codec.dequeueInputBuffer(10_000);
             if (inputIndex >= 0) {
                 ByteBuffer inputBuf = codec.getInputBuffer(inputIndex);
                 if (inputBuf != null) {
                     inputBuf.clear();
+                    if (length > inputBuf.remaining()) {
+                        Log.w(TAG, "Frame exceeds input buffer: " + length + " > " + inputBuf.remaining());
+                        codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
+                        receivedKeyframe = false;
+                        return;
+                    }
                     inputBuf.put(data, offset, length);
                     int flags = isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                     codec.queueInputBuffer(inputIndex, 0, length, ptsUs, flags);
+                    if (isKeyframe) {
+                        receivedKeyframe = true;
+                    }
+                } else {
+                    codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
                 }
             }
         } catch (Exception e) {

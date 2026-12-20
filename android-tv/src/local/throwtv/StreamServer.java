@@ -129,6 +129,14 @@ public final class StreamServer {
                                     | ((buffer[8] & 0xFF) << 8)
                                     | (buffer[9] & 0xFF);
                             int channels = buffer[10] & 0xFF;
+                            if (width <= 0 || height <= 0 || width > 7680 || height > 4320
+                                    || fps <= 0 || fps > 240
+                                    || sampleRate <= 0 || sampleRate > 192000
+                                    || (channels != 1 && channels != 2)) {
+                                Log.w(TAG, "Invalid HELLO config: " + width + "x" + height
+                                        + " @" + fps + " " + sampleRate + "Hz ch=" + channels);
+                                break;
+                            }
                             listener.onStreamConfig(width, height, fps, sampleRate, channels);
                         }
                         break;

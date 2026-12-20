@@ -194,10 +194,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     public void onStreamConfig(int width, int height, int fps, int sampleRate, int channels) {
-        pendingWidth = width;
-        pendingHeight = height;
         audioPlayer.start(sampleRate, channels);
         runOnUiThread(() -> {
+            if (!streaming) return;
+            pendingWidth = width;
+            pendingHeight = height;
             updateSurfaceAspectRatio(width, height);
             idleOverlay.setVisibility(View.GONE);
             Surface s = currentSurface;
@@ -220,11 +221,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public void onClientDisconnected() {
         streaming = false;
-        pendingWidth = 0;
-        pendingHeight = 0;
         videoDecoder.release();
         audioPlayer.release();
         runOnUiThread(() -> {
+            pendingWidth = 0;
+            pendingHeight = 0;
             statusView.setText("Mac からの接続を待っています...");
             addressView.setText(getDeviceLabel() + "   •   " + getLocalIpAddress() + ":" + StreamServer.PORT);
             idleOverlay.setVisibility(View.VISIBLE);

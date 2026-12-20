@@ -70,8 +70,7 @@ final class ThrowController {
     private let capture = WindowCapture()
     private let encoder = VideoEncoder()
     private var activeWindow: SCWindow?
-    private var currentWidth: Int = 0
-    private var currentHeight: Int = 0
+    private var captureStartTask: Task<Void, Never>?
 
     init() {
         self.manualHost = UserDefaults.standard.string(forKey: "throw.manualHost") ?? ""
@@ -220,7 +219,11 @@ final class ThrowController {
         activeResolution = ""
         activeWindow = nil
 
+        captureStartTask?.cancel()
+        captureStartTask = nil
+
         client.onStateChange = nil
+        client.onFrameDropped = nil
         capture.onVideoFrame = nil
         capture.onAudioPCM = nil
         capture.onError = nil
@@ -245,12 +248,15 @@ final class ThrowController {
         encoder.configure(fps: fps, bitrate: bitrate)
 
         let streamClient = self.client
+        let videoEncoder = self.encoder
+        streamClient.onFrameDropped = { [weak videoEncoder] in
+            videoEncoder?.requestKeyframe()
+        }
+
         encoder.onFormatChanged = { [weak self] w, h in
             let hello = ThrowProtocol.makeHello(width: UInt16(w), height: UInt16(h), fps: UInt16(fps))
             streamClient.sendControl(hello)
             Task { @MainActor in
-                self?.currentWidth = w
-                self?.currentHeight = h
                 self?.activeResolution = "\(w)x\(h) @ \(fps)fps"
             }
         }
@@ -260,7 +266,6 @@ final class ThrowController {
             streamClient.sendVideoFrame(packet, isKeyframe: isKeyframe)
         }
 
-        let videoEncoder = self.encoder
         capture.onVideoFrame = { pixelBuffer, pts in
             videoEncoder.encode(pixelBuffer: pixelBuffer, pts: pts)
         }
@@ -288,8 +293,10 @@ final class ThrowController {
                     self.isStreaming = true
                     self.statusMessage = "\(self.activeTargetName) に配信中"
                     guard let win = self.activeWindow else { return }
-                    Task {
+                    self.captureStartTask?.cancel()
+                    self.captureStartTask = Task { [weak self] in
                         do {
+                            guard let self, !Task.isCancelled, self.isStreaming else { return }
                             let (w, h) = try await self.capture.start(
                                 window: win,
                                 maxWidth: maxW,
@@ -298,10 +305,13 @@ final class ThrowController {
                                 captureAudio: withAudio,
                                 showCursor: withCursor
                             )
-                            self.currentWidth = w
-                            self.currentHeight = h
+                            guard !Task.isCancelled, self.isStreaming else {
+                                await self.capture.stop()
+                                return
+                            }
                             self.activeResolution = "\(w)x\(h) @ \(fps)fps"
                         } catch {
+                            guard let self, !Task.isCancelled, self.isStreaming else { return }
                             self.errorMessage = "キャプチャ開始に失敗: \(error.localizedDescription)"
                             self.stopThrowing()
                         }

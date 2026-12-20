@@ -128,7 +128,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         guard status == noErr else { return nil }
 
         let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard buffers.count >= 1 else { return nil }
         var outData = Data(count: numSamples * 2 * MemoryLayout<Int16>.size)
+        var converted = false
 
         outData.withUnsafeMutableBytes { outRaw in
             let dst = outRaw.bindMemory(to: Int16.self)
@@ -140,6 +142,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                     dst[i * 2] = floatToInt16(ch0Data[i])
                     dst[i * 2 + 1] = floatToInt16(ch1[i])
                 }
+                converted = true
             } else if isFloat && !isNonInterleaved {
                 guard let src = buffers[0].mData?.assumingMemoryBound(to: Float.self) else { return }
                 if channels == 1 {
@@ -148,26 +151,32 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                         dst[i * 2] = s
                         dst[i * 2 + 1] = s
                     }
+                    converted = true
                 } else {
                     for i in 0..<numSamples {
                         dst[i * 2] = floatToInt16(src[i * channels])
                         dst[i * 2 + 1] = floatToInt16(src[i * channels + 1])
                     }
+                    converted = true
                 }
             } else if !isFloat && !isNonInterleaved && asbd.mBitsPerChannel == 16 {
-                guard let src = buffers[0].mData?.assumingMemoryBound(to: Int16.self) else { return }
+                guard let src = buffers[0].mData?.assumingMemoryBound(to: Int16.self),
+                      let base = outRaw.baseAddress
+                else { return }
                 if channels == 2 {
-                    memcpy(outRaw.baseAddress!, src, numSamples * 4)
+                    memcpy(base, src, numSamples * 4)
+                    converted = true
                 } else if channels == 1 {
                     for i in 0..<numSamples {
                         let s = src[i]
                         dst[i * 2] = s
                         dst[i * 2 + 1] = s
                     }
+                    converted = true
                 }
             }
         }
-        return outData
+        return converted ? outData : nil
     }
 
     @inline(__always)
